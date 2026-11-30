@@ -212,6 +212,10 @@ footer{padding:24px;text-align:center;color:#53667e;font-size:14px}
      <small>Review missing locations, uncounted items, and quantity differences.</small>
     </button>
 
+    <button class="home-card teal" data-view="downsizing">
+     <span class="icon">📊</span><strong>Inventory Review &amp; Downsizing</strong>
+     <small>Download current active listings for a keep or remove review.</small>
+    </button>
     <button class="home-card green" data-view="backup">
      <span class="icon">💾</span>
      <strong>Backup &amp; Export</strong>
@@ -468,6 +472,15 @@ footer{padding:24px;text-align:center;color:#53667e;font-size:14px}
    <p>An inventory QR is a link to this app, not a password. Private inventory still needs your signed-in account and database access rules. Anyone can read the printed title, SKU, tote and item number on a label.</p>
    <ol><li>Make an inventory label for a test item.</li><li>Scan it using a different phone that is signed out, or copy its link into a private browser window.</li><li>Confirm that the smiley-face thank-you page appears and no private records or photos are visible. The small Owner sign-in button should open the login form.</li><li>For a label that may ship to a buyer, choose <strong>Public eBay listing</strong> or <strong>Text only</strong> when making it.</li></ol>
    <p>A QR link cannot grant access by itself. This checklist is a manual test, not proof that database permissions have been audited.</p>
+  </section>
+  <section id="downsizing" hidden>
+   <div class="panel"><h2>Inventory Review &amp; Downsizing</h2>
+    <p>Read current active listings directly from eBay and combine them with saved inventory locations and physical counts. No listings or saved records will be changed.</p>
+    <label for="downsizingTarget">Target active listings</label>
+    <input id="downsizingTarget" type="number" min="1" max="250" step="1" value="225">
+    <div class="actions"><button id="downsizingExport" class="primary">Fetch Active Listings &amp; Download CSV</button></div>
+    <p id="downsizingMessage" class="small" role="status" aria-live="polite">Upload the downloaded CSV to ChatGPT for review. Sales history, fees, views, watchers and listing age are not guaranteed by the current connection. Blank values mean unknown, not zero.</p>
+   </div>
   </section>
   <section id="backup" hidden>
    <div class="panel">
@@ -4201,6 +4214,44 @@ function exportCsv() {
  );
 }
 
+// Read-only downsizing export; does not commit inventory or edit eBay.
+function downsizingCsv(listings, savedItems, target, fetchedAt) {
+ const saved = new Map();
+ for (const x of savedItems) if (x.ebayId) {
+  if (saved.has(x.ebayId)) throw Error("Duplicate saved eBay item number: " + x.ebayId);
+  saved.set(x.ebayId, x);
+ }
+ const headers = ["Item number", "Title", "SKU", "Active asking price", "Available quantity", "Listing URL", "Storage location", "Physical quantity", "Physical check date", "Location verification", "Saved notes", "Listing start date", "Quantity sold", "Views", "Watchers", "Shipping cost", "Purchase cost", "Review target", "Fetched at"];
+ const rows = listings.map(x => {
+  const a = saved.get(x.item_id);
+  return [x.item_id,x.title,x.sku,x.price,x.quantity_available,x.listing_url,a?.location,a?.physicalQty,a?.checkedAt,a ? (locationConfirmed(a) ? "Confirmed" : "Not verified") : "No saved record",a?.notes,"","","","","","",target,fetchedAt];
+ });
+ return "\uFEFF" + [headers,...rows].map(r=>r.map(exportCell).join(",")).join("\r\n");
+}
+$("downsizingExport").onclick = work(async () => {
+ const msg = $("downsizingMessage");
+ try {
+  requireCurrentCloudInventory();
+  const target = Number($("downsizingTarget").value);
+  if (!Number.isInteger(target) || target < 1 || target > 250) throw Error("Enter a whole number from 1 to 250.");
+  msg.textContent = "Reading eBay page 1…";
+  const first = await ebayActivePage(1);
+  const pages = first.total_pages_reported, total = first.total_active_entries_reported;
+  if (!Number.isInteger(pages) || pages < 1 || pages > 1000 || !Number.isInteger(total) || total < 0 || total > 20000) throw Error("Invalid eBay listing totals.");
+  const listings = [...first.listings];
+  for (let page=2; page<=pages; page++) {
+   msg.textContent = "Reading eBay page " + page + " of " + pages + "…";
+   const data = await ebayActivePage(page);
+   if (data.total_pages_reported !== pages || data.total_active_entries_reported !== total) throw Error("Listings changed during export. Please retry.");
+   listings.push(...data.listings);
+  }
+  if (listings.some(x=>!validLiveListing(x)) || listings.length !== total || new Set(listings.map(x=>x.item_id)).size !== total) throw Error("Incomplete or invalid listing response. Please retry; no file was downloaded.");
+  const fetchedAt = stamp();
+  download("Ebay_Downsizing_"+fetchedAt.slice(0,10)+".csv",downsizingCsv(listings,state.items,target,fetchedAt),"text/csv;charset=utf-8");
+  msg.textContent = total + " active listings exported. Target: " + target + ". Suggested reduction: " + Math.max(0,total-target) + ". Upload the CSV to ChatGPT. No listings or inventory records were changed.";
+ } catch(e) { msg.textContent = "Export failed: " + e.message; throw e; }
+});
+
 const aliases = {
  title: ["title", "itemtitle", "listingtitle"],
  ebayId: ["itemnumber", "itemid", "ebayitemnumber", "ebayitemid"],
@@ -5723,4 +5774,3 @@ start().catch(e => {
  <!-- Restart GitHub Pages deployment -->
 </body>
 </html>
-
